@@ -4,7 +4,9 @@ run-name: Deploy ${{ github.event.client_payload.environment || inputs.environme
 # Despliega el stack de una rama (dev o prod) en su VM. Lo disparan:
 # - un push a dev o prod en este repo (cambios del stack o de NGINX);
 # - el publish de cada servicio, después de subir su imagen (repository_dispatch "deploy");
-# - a mano, desde la pestaña Actions.
+# - a mano, desde la pestaña Actions, o scripts/vm.sh start (con keep_on).
+# Las VMs quedan apagadas para no pagarlas: el despliegue prende la del ambiente y al terminar la
+# apaga, salvo que se pida dejarla prendida (keep_on) o haya otro despliegue esperando.
 on:
   push:
     branches: [dev, prod]
@@ -15,14 +17,24 @@ on:
       environment:
         type: choice
         options: [dev, prod]
+      keep_on:
+        description: Dejar la VM prendida al terminar
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  # OIDC con Azure (azure/login) y ver si hay otro despliegue esperando
+  id-token: write
+  actions: read
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
     # docker stack deploy espera a que los servicios converjan; una imagen que no baja lo cuelga
-    timeout-minutes: 20
+    timeout-minutes: 30
     # Variables y secretos de cada environment de GitHub (dev, prod): DOMAIN, SSH_USER,
-    # SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS. Las comunes (Auth0, New Relic) son del repo.
+    # SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS. Las comunes (Auth0, New Relic, Azure) son del repo.
     environment: ${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}
     # Un despliegue por ambiente a la vez; uno nuevo espera al que está corriendo
     concurrency:
@@ -30,15 +42,30 @@ jobs:
       cancel-in-progress: false
     env:
       ENVIRONMENT: ${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}
+      RESOURCE_GROUP: snippet-searcher
     steps:
       - name: Ambiente válido
         run: |
           case "$ENVIRONMENT" in dev|prod) ;; *) echo "Ambiente desconocido: $ENVIRONMENT" >&2; exit 1 ;; esac
+          echo "VM=snippet-searcher-$ENVIRONMENT" >> "$GITHUB_ENV"
 
       # El stack de la rama del ambiente, aunque el dispatch corra el workflow de la rama por defecto
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.ENVIRONMENT }}
+
+      # Sin secretos: credencial federada de la app de Entra (scripts/setup-azure-oidc.sh)
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Prender la VM
+        run: |
+          state=$(az vm get-instance-view -g "$RESOURCE_GROUP" -n "$VM" --query "instanceView.statuses[?starts_with(code, 'PowerState')].code | [0]" -o tsv)
+          echo "$VM: $state"
+          [ "$state" = PowerState/running ] || az vm start -g "$RESOURCE_GROUP" -n "$VM"
 
       - name: SSH a la VM
         env:
@@ -49,29 +76,22 @@ jobs:
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
           chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
-
-      # Las VMs quedan apagadas para no pagarlas (scripts/vm.sh). Con la VM apagada no se
-      # despliega, sin fallar: scripts/vm.sh start corre este workflow de nuevo al prenderla
-      - name: VM prendida
-        id: vm
-        run: |
-          if ssh -o ConnectTimeout=15 -o BatchMode=yes "${{ vars.SSH_USER }}@${{ vars.DOMAIN }}" true; then
-            echo "up=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::La VM de $ENVIRONMENT está apagada: se despliega al prenderla (scripts/vm.sh start $ENVIRONMENT)"
-            echo "up=false" >> "$GITHUB_OUTPUT"
-          fi
+          # Recién prendida, sshd tarda un poco en atender
+          for _ in $(seq 60); do
+            ssh -o ConnectTimeout=5 -o BatchMode=yes "${{ vars.SSH_USER }}@${{ vars.DOMAIN }}" true && exit 0
+            sleep 5
+          done
+          echo "La VM no atiende SSH" >&2
+          exit 1
 
       # Con --with-registry-auth estas credenciales llegan al Swarm para bajar las imágenes de GHCR
       - uses: docker/login-action@v3
-        if: steps.vm.outputs.up == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.repository_owner }}
           password: ${{ secrets.DEPLOY_PAT }}
 
       - name: docker stack deploy
-        if: steps.vm.outputs.up == 'true'
         env:
           DOCKER_HOST: ssh://${{ vars.SSH_USER }}@${{ vars.DOMAIN }}
           TAG: ${{ env.ENVIRONMENT }}
@@ -85,3 +105,20 @@ jobs:
         run: |
           export REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           ./deploy.sh
+
+      # También si el despliegue falló, para no pagar una VM prendida. Con otro despliegue del
+      # mismo ambiente esperando, la deja prendida: ese la usa y la apaga al terminar
+      - name: Apagar la VM
+        if: always() && inputs.keep_on != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          waiting=$(gh run list -R "$GITHUB_REPOSITORY" --workflow deploy.yml --limit 20 \
+            --json databaseId,status,displayTitle \
+            --jq "[.[] | select(.databaseId != $GITHUB_RUN_ID and .displayTitle == \"Deploy $ENVIRONMENT\" and (.status == \"queued\" or .status == \"pending\" or .status == \"waiting\" or .status == \"requested\"))] | length")
+          if [ "$waiting" -gt 0 ]; then
+            echo "::notice::Hay otro despliegue de $ENVIRONMENT esperando: la VM queda prendida para ese"
+            exit 0
+          fi
+          az vm deallocate -g "$RESOURCE_GROUP" -n "$VM" --no-wait
+          echo "::notice::$VM apagándose (scripts/vm.sh start $ENVIRONMENT para usarla)"

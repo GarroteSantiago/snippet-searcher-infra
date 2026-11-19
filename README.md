@@ -194,17 +194,18 @@ Cada ambiente es una VM de Azure con un Swarm de un nodo: `dev` despliega la ram
 |---|---|---|
 | Secreto del repo | `DEPLOY_PAT` | Token clásico con `repo` y `read:packages`: baja las imágenes de GHCR (y en los otros repos, dispara este workflow) |
 | Variables del repo | `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `AUTH0_M2M_CLIENT_ID`, `LETSENCRYPT_EMAIL`, `NEW_RELIC_OTLP_URL`, `NEW_RELIC_ENABLED` (opcional, `true` por defecto) | Comunes a los dos ambientes |
+| Variables del repo | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | La app de Entra con la que el workflow prende y apaga las VMs, por OIDC y sin secretos (`scripts/setup-azure-oidc.sh`, una vez) |
 | Environment `dev` / `prod` | variables `DOMAIN`, `SSH_USER`; secretos `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` | La VM y la clave SSH con la que CI entra |
 
 **Prender y apagar las VMs.** Para no pagar cómputo todo el día, las VMs quedan apagadas (*deallocated*: se paga solo el disco y la IP, y el dominio no cambia) y se prenden para usarlas:
 
 ```sh
-scripts/vm.sh start dev     # o prod, o all; espera el SSH y corre el workflow Deploy
+scripts/vm.sh start dev     # o prod, o all; espera el SSH y corre el workflow Deploy, que la deja prendida
 scripts/vm.sh stop all
 scripts/vm.sh status
 ```
 
-Al prender, Swarm levanta solo el stack que había. Además `start` corre el workflow Deploy, para tomar las imágenes que se publicaron con la VM apagada: con la VM apagada, el workflow no despliega y termina igual en verde, con un aviso. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
+Cada despliegue prende la VM del ambiente si está apagada, despliega y al terminar la apaga, aunque haya fallado. No la apaga si se corrió con `keep_on` (lo que hace `vm.sh start`) o si hay otro despliegue del mismo ambiente esperando, que la usa y la apaga él. Un despliegue automático que llega mientras se usa la VM la apaga al terminar: para seguir usándola, `scripts/vm.sh start` de nuevo. Al prender, Swarm levanta solo el stack que había; recién prendida, la VM tarda unos 6 minutos en tener todos los servicios sanos. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
 
 A mano, desde una máquina con acceso SSH a la VM:
 
