@@ -10,7 +10,7 @@ cd "$(dirname "$0")"
 STACK=snippet-searcher
 
 # Las configs de Swarm no se pueden modificar: un contenido nuevo es una config con otro nombre
-CONFIG_VERSION=$(cat nginx/stack/* postgres/init-databases.sh | sha256sum | cut -c1-12)
+CONFIG_VERSION=$(cat nginx/stack/* postgres/init-databases.sh observability/fluent-bit.conf | sha256sum | cut -c1-12)
 export CONFIG_VERSION
 
 # --with-registry-auth: las credenciales de GHCR de este cliente (docker login) llegan a los nodos.

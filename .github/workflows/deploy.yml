@@ -102,6 +102,8 @@ jobs:
           AUTH0_M2M_CLIENT_ID: ${{ vars.AUTH0_M2M_CLIENT_ID }}
           NEW_RELIC_ENABLED: ${{ vars.NEW_RELIC_ENABLED || 'true' }}
           NEW_RELIC_OTLP_URL: ${{ vars.NEW_RELIC_OTLP_URL }}
+          NEW_RELIC_LOG_HOST: ${{ vars.NEW_RELIC_LOG_HOST }}
+          OBSERVABILITY_REPLICAS: ${{ vars.OBSERVABILITY_REPLICAS }}
         run: |
           export REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           ./deploy.sh
