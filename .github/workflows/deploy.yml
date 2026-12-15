@@ -85,6 +85,20 @@ jobs:
           echo "La VM no atiende SSH" >&2
           exit 1
 
+      # Una VM recién prendida está arrancando todos los servicios a la vez (carga de más de 30 en 2 vCPU).
+      # Si se actualiza en ese momento, los chequeos de salud matan a las JVM antes de que terminen de
+      # arrancar, Swarm vuelve atrás y el servicio queda caído (así falló el primer despliegue a prod). Se
+      # espera a que lo que ya estaba responda; si no responde en 20 minutos se despliega igual
+      - name: Esperar a que la VM termine de arrancar
+        if: env.WAS_ON != 'true'
+        run: |
+          for _ in $(seq 120); do
+            code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "https://${{ vars.DOMAIN }}/api/dependencies" || true)
+            [ "$code" = 200 ] && { echo "El ambiente responde: se despliega"; exit 0; }
+            sleep 10
+          done
+          echo "::warning::la VM no terminó de arrancar en 20 minutos: se despliega igual"
+
       # Con --with-registry-auth estas credenciales llegan al Swarm para bajar las imágenes de GHCR
       - uses: docker/login-action@v3
         with:
