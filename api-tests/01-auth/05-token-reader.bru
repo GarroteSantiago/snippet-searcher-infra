@@ -11,7 +11,8 @@ post {
 }
 
 body:form-urlencoded {
-  grant_type: password
+  grant_type: {{grantType}}
+  realm: {{realm}}
   username: {{readerUsername}}
   password: {{readerPassword}}
   client_id: {{clientId}}
@@ -20,6 +21,9 @@ body:form-urlencoded {
 
 script:pre-request {
   const env = n => bru.getEnvVar(n) || ""
+  // Auth0: password-realm con la base de usuarios; el login local acepta el grant password común
+  bru.setVar("grantType", env("grantType") || "password")
+  bru.setVar("realm", env("realm"))
   bru.setVar("readerUsername", env("readerUser") || "reader-" + bru.getVar("runId"))
   bru.setVar("readerPassword", env("readerPassword") || "local")
   req.setUrl(env("tokenUrl") || env("authUrl") + "/token")
