@@ -35,7 +35,7 @@ render http
 (
     while :; do
         sleep 60
-        log=/var/log/nginx/access.log
+        log=/var/log/nginx/json.log
         if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 10485760 ]; then
             mv "$log" "$log.1"
             nginx -s reopen

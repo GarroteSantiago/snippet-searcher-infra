@@ -9,7 +9,7 @@ vive en la cuenta (alertas, monitores, SLO, dashboard) lo crea `newrelic.sh`.
 |---|---|---|
 | Agente Java de New Relic | En las imágenes de `snippet-service`, `printscript-runner` y `permission-service` (se carga con `NEW_RELIC_ENABLED=true` y la license key) | Trazas, `Transaction`, y los logs de la aplicación con su contexto (`Log`) |
 | Micrometer por OTLP | `management.otlp.metrics` de cada servicio | Métricas, entre ellas los gauges del stream de Redis (largo, atraso, pendientes) |
-| `nginx-logs` (Fluent Bit) | Lee el access log en JSON de NGINX (`/var/log/nginx/access.log`, un volumen compartido) y lo manda a la Log API (`observability/fluent-bit.conf`) | `Log` con `service = 'nginx'`: los 413, 502 y 504 que no llegan a ningún servicio, con el `request_id` |
+| `nginx-logs` (Fluent Bit) | Lee el access log en JSON de NGINX (`/var/log/nginx/json.log`, un volumen compartido) y lo manda a la Log API (`observability/fluent-bit.conf`) | `Log` con `service = 'nginx'`: los 413, 502 y 504 que no llegan a ningún servicio, con el `request_id` |
 | `newrelic-infra` | El agente de infraestructura, con el host en `/host` y el socket de Docker | `SystemSample`, `StorageSample`, `ContainerSample` de la VM (`displayName = snippet-searcher-<ambiente>`) |
 
 El `request_id` de NGINX es el `X-Correlation-Id` que viaja por los servicios y por los mensajes de Redis: un

@@ -16,7 +16,8 @@ server {
 
     # En el server y no en http: pisa el access_log por defecto de la imagen (que sería una segunda
     # línea por request, en otro formato). Al archivo que lee nginx-logs y a la salida del contenedor
-    access_log /var/log/nginx/access.log json;
+    # (json.log y no access.log: en la imagen de NGINX access.log es un enlace a /dev/stdout, y el volumen lo hereda)
+    access_log /var/log/nginx/json.log json;
     access_log /dev/stdout json;
 
     location /.well-known/acme-challenge/ {
