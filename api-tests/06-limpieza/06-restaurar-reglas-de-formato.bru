@@ -1,0 +1,25 @@
+meta {
+  name: Restaurar las reglas de formato
+  type: http
+  seq: 6
+}
+
+put {
+  url: {{baseUrl}}/rules/format
+  body: json
+  auth: inherit
+}
+
+body:json {
+  []
+}
+
+script:pre-request {
+  // Deja las reglas de formato como estaban al empezar (las cambia 05-reglas/12). Con el login local
+  // no hace falta, porque los usuarios son nuevos en cada corrida, pero con Auth0 se reusan
+  req.setBody(bru.getVar("formatRulesOriginal") || [])
+}
+
+tests {
+  test("202", () => expect(res.status).to.equal(202))
+}

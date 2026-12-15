@@ -106,17 +106,22 @@ curl -s http://auth.localhost:8088/snippet-searcher/token \
 
 ## Tests de la API
 
-`api-tests/` es una colección de [Bruno](https://www.usebruno.com) que recorre la API pública por NGINX contra el sistema completo: autenticación, CRUD de snippets, compartir, tests de snippets, reglas, formato y descarga, incluidos los flujos asíncronos por Redis (lint, formato y US-16), que se esperan con un sondeo. Necesita el login local.
+`api-tests/` es una colección de [Bruno](https://www.usebruno.com) que recorre la API pública por NGINX contra el sistema completo: autenticación, CRUD de snippets, compartir, tests de snippets, reglas, formato y descarga, incluidos los flujos asíncronos por Redis (lint, formato y US-16), que se esperan con un sondeo. Corre contra tres ambientes: `local` (compose con el login local), `dev` y `prod` (las VMs, con Auth0).
 
 ```sh
 COMPOSE_FILE=$COMPOSE_FILE:docker-compose.local-auth.yml docker-compose up -d
 dev/api-tests.sh                                 # bru viene en el dev shell
 dev/api-tests.sh --reporter-junit results.xml   # además, un reporte JUnit
+dev/api-tests.sh dev                              # la VM de dev (ver abajo)
 ```
 
 - Cada corrida entra con usuarios nuevos (`owner-<runId>` y `reader-<runId>`): arrancan con las reglas por defecto y sin snippets, así se puede correr las veces que haga falta, sin limpiar nada.
 - Las carpetas dependen de las anteriores (tokens y el snippet creado en `02-snippets`): se corre la colección entera, en orden.
 - Desde la app de Bruno: abrir la carpeta `api-tests` y elegir el ambiente `local` (supone `HTTP_PORT=8088`; si no, cambiar `baseUrl` y `authUrl`).
+- **dev y prod.** `dev/api-tests.sh dev` (o `prod`, que pide `CONFIRM_PROD=yes` porque crea y borra datos en producción) entra por Auth0 con dos usuarios de prueba *dedicados*: el dueño y el lector, que se usa para probar compartir. Se pasan por el entorno: `API_OWNER_USER`, `API_OWNER_PASSWORD`, `API_READER_USER` y `API_READER_PASSWORD`. Los ambientes están en `api-tests/environments/` (`dev.bru`, `prod.bru`) y las contraseñas son variables secretas de Bruno.
+  - La colección crea y borra snippets a nombre de esos usuarios y espera que no tengan otros ni reglas cambiadas; las reglas de formato las deja como estaban al terminar (`06-limpieza`).
+  - Los ids salen del `sub` del token, así que sirve con Auth0 y con el login local.
+  - **Sin verificar con Auth0:** la colección pide los tokens con el grant `password`, que en Auth0 hay que permitir en la aplicación (*Advanced Settings → Grant Types → Password*) y con un directorio por defecto en *Settings → API Authorization Settings → Default Directory*. Lo que no necesita login (`01-auth/01` a `03`) se probó contra dev y pasa.
 - Para Postman, Bruno exporta la colección (*Export → Postman Collection*).
 
 | Carpeta | Qué prueba |
@@ -140,7 +145,7 @@ dev/smoke.sh --sin-fallos    # sin matar al Runner, unos 20 segundos
 
 | Script | Qué prueba |
 |---|---|
-| `dev/api-tests.sh` | La colección de Bruno (ver arriba) |
+| `dev/api-tests.sh [local|dev|prod]` | La colección de Bruno contra el ambiente que se elija (ver arriba) |
 | `dev/ws-test.sh` | Ejecución interactiva por `/api/ws/snippets/{id}/run` (US-10, `contracts/websocket.md`): `output`, `input-request`, `input` y `done ok` del dueño y de un lector, `stop`, un segundo `start` (`4409`), token inválido, ausente o que no llega en 5 s (`4401`), sin acceso o inexistente (`4404`). El cliente es bash puro: `/dev/tcp` y el protocolo a mano (el curl de nixpkgs viene sin `ws://`) |
 | `dev/fault-test.sh` | Redis Streams (etapa 6): cambia las reglas de lint de un usuario con 30 snippets, hace `docker-compose kill printscript-runner` a mitad del reproceso, lo vuelve a levantar y comprueba que reclama los jobs con `XAUTOCLAIM` y que todos llegan a su compliance final. Además, el máximo de entregas: con 3 entregas el job se procesa y con 4 se descarta y el snippet queda `failed`. Para no matar al Runner cuatro veces, un consumidor `ghost` le fija el contador al job con `XCLAIM ... RETRYCOUNT` |
 

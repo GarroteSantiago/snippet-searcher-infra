@@ -12,14 +12,23 @@ post {
 
 body:form-urlencoded {
   grant_type: password
-  username: reader-{{runId}}
-  password: local
-  client_id: api-tests
+  username: {{readerUsername}}
+  password: {{readerPassword}}
+  client_id: {{clientId}}
   audience: {{audience}}
 }
 
+script:pre-request {
+  const env = n => bru.getEnvVar(n) || ""
+  bru.setVar("readerUsername", env("readerUser") || "reader-" + bru.getVar("runId"))
+  bru.setVar("readerPassword", env("readerPassword") || "local")
+  req.setUrl(env("tokenUrl") || env("authUrl") + "/token")
+}
+
 script:post-response {
+  const sub = t => JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).sub
   bru.setVar("readerToken", res.body.access_token)
+  bru.setVar("readerId", sub(res.body.access_token))
 }
 
 tests {
