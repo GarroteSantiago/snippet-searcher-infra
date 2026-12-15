@@ -184,9 +184,24 @@ services:
       AUTH0_M2M_CLIENT_SECRET_FILE: /run/secrets/auth0_m2m_client_secret
     secrets: [snippet_db_password, auth0_m2m_client_secret, new_relic_license_key]
     healthcheck: *healthcheck
+    # Es la que más memoria usa (llegó a 470 de 480 MB), así que lleva su propio bloque en vez de los anclas
+    # rolling y jvm-limits: más límite (560M) y actualización de a una réplica *sin* la tercera de start-first,
+    # que en una VM de 4 GB no entra. Con stop-first hay una réplica menos un rato, pero el servicio sigue
     deploy:
       replicas: 2
-      <<: [*rolling, *jvm-limits]
+      resources:
+        limits:
+          memory: 560M
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
 
   permission-service:
     image: ${REGISTRY}/permission-service:${TAG}
