@@ -11,22 +11,33 @@ post {
 }
 
 body:form-urlencoded {
-  grant_type: password
-  username: owner-{{runId}}
-  password: local
-  client_id: api-tests
+  grant_type: {{grantType}}
+  realm: {{realm}}
+  username: {{ownerUsername}}
+  password: {{ownerPassword}}
+  client_id: {{clientId}}
   audience: {{audience}}
 }
 
 script:pre-request {
-  // Usuarios nuevos en cada corrida: el login local acepta cualquier nombre
+  // Local: usuarios nuevos en cada corrida (el login local acepta cualquier nombre y contraseña).
+  // dev y prod (Auth0): los usuarios de prueba del ambiente (ownerUser, readerUser y sus contraseñas)
   bru.setVar("runId", Date.now().toString(36))
+  const env = n => bru.getEnvVar(n) || ""
+  // Auth0: password-realm con la base de usuarios; el login local acepta el grant password común
+  bru.setVar("grantType", env("grantType") || "password")
+  bru.setVar("realm", env("realm"))
+  bru.setVar("ownerUsername", env("ownerUser") || "owner-" + bru.getVar("runId"))
+  bru.setVar("ownerPassword", env("ownerPassword") || "local")
+  bru.setVar("clientId", env("clientId") || "api-tests")
+  req.setUrl(env("tokenUrl") || env("authUrl") + "/token")
 }
 
 script:post-response {
+  // El id sale del token (el sub), así sirve con el login local y con Auth0
+  const sub = t => JSON.parse(atob(t.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).sub
   bru.setVar("ownerToken", res.body.access_token)
-  bru.setVar("ownerId", "auth0|owner-" + bru.getVar("runId"))
-  bru.setVar("readerId", "auth0|reader-" + bru.getVar("runId"))
+  bru.setVar("ownerId", sub(res.body.access_token))
 }
 
 tests {

@@ -1,0 +1,137 @@
+name: Estrés semanal
+
+# La prueba de estrés de load-tests/ (Locust, subiendo de a escalones) contra un ambiente, una vez por
+# semana, para ver cuándo se rompe y cómo lo ven las alertas y el dashboard de New Relic. Por defecto
+# corre contra dev; contra prod solo a mano (pestaña Actions, o gh workflow run stress-weekly.yml -f environment=prod),
+# porque llevar prod al límite le corta el servicio a quien lo esté usando.
+#
+# Prende la VM si hace falta y la apaga al terminar solo si la prendió él (igual que Deploy).
+on:
+  schedule:
+    - cron: "0 6 * * 1" # lunes 06:00 UTC (03:00 en Argentina)
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente
+        type: choice
+        options: [dev, prod]
+        default: dev
+      step_users:
+        description: Usuarios que suma cada escalón
+        default: "5"
+      step_seconds:
+        description: Segundos por escalón
+        default: "60"
+      max_users:
+        description: Tope de usuarios
+        default: "20"
+
+permissions:
+  contents: read
+  id-token: write # OIDC con Azure
+
+concurrency:
+  # Una prueba de estrés a la vez por ambiente, y sin cruzarse con un despliegue
+  group: deploy-${{ inputs.environment || 'dev' }}
+  cancel-in-progress: false
+
+jobs:
+  stress:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment || 'dev' }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment || 'dev' }}
+      RESOURCE_GROUP: snippet-searcher
+      STEP_USERS: ${{ inputs.step_users || '5' }}
+      STEP_SECONDS: ${{ inputs.step_seconds || '60' }}
+      MAX_USERS: ${{ inputs.max_users || '20' }}
+    steps:
+      - name: Ambiente
+        run: echo "VM=snippet-searcher-$ENVIRONMENT" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.ENVIRONMENT }}
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Prender la VM
+        run: |
+          state=$(az vm get-instance-view -g "$RESOURCE_GROUP" -n "$VM" --query "instanceView.statuses[?starts_with(code, 'PowerState')].code | [0]" -o tsv)
+          echo "$VM: $state"
+          if [ "$state" = PowerState/running ]; then
+            echo "WAS_ON=true" >> "$GITHUB_ENV"
+          else
+            az vm start -g "$RESOURCE_GROUP" -n "$VM"
+          fi
+
+      # Recién prendida, la VM tarda unos 6 minutos en tener los servicios sanos
+      - name: Esperar a que el ambiente responda
+        run: |
+          for _ in $(seq 90); do
+            code=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' "https://${{ vars.DOMAIN }}/api/dependencies" || true)
+            [ "$code" = 200 ] && exit 0
+            sleep 10
+          done
+          echo "El ambiente no respondió en 15 minutos" >&2
+          exit 1
+
+      - name: Token del usuario de prueba
+        env:
+          API_OWNER_USER: ${{ vars.API_OWNER_USER }}
+          API_OWNER_PASSWORD: ${{ secrets.API_OWNER_PASSWORD }}
+        run: |
+          # El client id de la aplicación Native de pruebas está en el ambiente de Bruno (no es secreto)
+          client_id=$(sed -n 's/^  clientId: //p' "api-tests/environments/$ENVIRONMENT.bru")
+          token=$(curl -sS -m 30 "https://${{ vars.AUTH0_DOMAIN }}/oauth/token" \
+            --data-urlencode "grant_type=http://auth0.com/oauth/grant-type/password-realm" \
+            --data-urlencode "realm=Username-Password-Authentication" \
+            --data-urlencode "username=$API_OWNER_USER" \
+            --data-urlencode "password=$API_OWNER_PASSWORD" \
+            --data-urlencode "client_id=$client_id" \
+            --data-urlencode "audience=${{ vars.AUTH0_AUDIENCE }}" | jq -r '.access_token // empty')
+          [ -n "$token" ] || { echo "Auth0 no dio el token" >&2; exit 1; }
+          echo "::add-mask::$token"
+          echo "TOKEN=$token" >> "$GITHUB_ENV"
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Sin --exit-code-on-error: que se rompa al final es lo esperado, no un fallo del workflow
+      - name: Locust
+        run: |
+          mkdir -p stress-report
+          nix shell nixpkgs#python3Packages.locust --command \
+            locust -f load-tests/locustfile.py,load-tests/shapes.py --headless \
+              -H "https://${{ vars.DOMAIN }}" StressUser ApiUser \
+              --csv stress-report/locust --html stress-report/locust.html --exit-code-on-error 0
+
+      - name: Resumen
+        if: always()
+        run: |
+          f=stress-report/locust_stats.csv
+          [ -f "$f" ] || exit 0
+          {
+            echo "## Estrés de $ENVIRONMENT (hasta $MAX_USERS usuarios, de a $STEP_USERS cada $STEP_SECONDS s)"
+            echo
+            echo "| Pedido | Cantidad | Fallos | p50 (ms) | p95 (ms) | Máx (ms) |"
+            echo "|---|---|---|---|---|---|"
+            awk -F, 'NR>1 {gsub(/"/,"",$2); printf "| %s | %s | %s | %s | %s | %s |\n", $2, $3, $4, $12, $17, $8}' "$f"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-${{ env.ENVIRONMENT }}
+          path: stress-report
+          if-no-files-found: ignore
+
+      - name: Apagar la VM
+        if: always() && env.WAS_ON != 'true'
+        run: az vm deallocate -g "$RESOURCE_GROUP" -n "$VM" --no-wait

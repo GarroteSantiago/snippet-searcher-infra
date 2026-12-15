@@ -106,17 +106,22 @@ curl -s http://auth.localhost:8088/snippet-searcher/token \
 
 ## Tests de la API
 
-`api-tests/` es una colección de [Bruno](https://www.usebruno.com) que recorre la API pública por NGINX contra el sistema completo: autenticación, CRUD de snippets, compartir, tests de snippets, reglas, formato y descarga, incluidos los flujos asíncronos por Redis (lint, formato y US-16), que se esperan con un sondeo. Necesita el login local.
+`api-tests/` es una colección de [Bruno](https://www.usebruno.com) que recorre la API pública por NGINX contra el sistema completo: autenticación, CRUD de snippets, compartir, tests de snippets, reglas, formato y descarga, incluidos los flujos asíncronos por Redis (lint, formato y US-16), que se esperan con un sondeo. Corre contra tres ambientes: `local` (compose con el login local), `dev` y `prod` (las VMs, con Auth0).
 
 ```sh
 COMPOSE_FILE=$COMPOSE_FILE:docker-compose.local-auth.yml docker-compose up -d
 dev/api-tests.sh                                 # bru viene en el dev shell
 dev/api-tests.sh --reporter-junit results.xml   # además, un reporte JUnit
+dev/api-tests.sh dev                              # la VM de dev (ver abajo)
 ```
 
 - Cada corrida entra con usuarios nuevos (`owner-<runId>` y `reader-<runId>`): arrancan con las reglas por defecto y sin snippets, así se puede correr las veces que haga falta, sin limpiar nada.
 - Las carpetas dependen de las anteriores (tokens y el snippet creado en `02-snippets`): se corre la colección entera, en orden.
 - Desde la app de Bruno: abrir la carpeta `api-tests` y elegir el ambiente `local` (supone `HTTP_PORT=8088`; si no, cambiar `baseUrl` y `authUrl`).
+- **dev y prod.** `dev/api-tests.sh dev` (o `prod`, que pide `CONFIRM_PROD=yes` porque crea y borra datos en producción) entra por Auth0 con dos usuarios de prueba *dedicados*: el dueño y el lector, que se usa para probar compartir. Se pasan por el entorno: `API_OWNER_USER`, `API_OWNER_PASSWORD`, `API_READER_USER` y `API_READER_PASSWORD`. Los ambientes están en `api-tests/environments/` (`dev.bru`, `prod.bru`) y las contraseñas son variables secretas de Bruno.
+  - La colección crea y borra snippets a nombre de esos usuarios y espera que no tengan otros ni reglas cambiadas; las reglas de formato las deja como estaban al terminar (`06-limpieza`).
+  - Los ids salen del `sub` del token, así que sirve con Auth0 y con el login local.
+  - **Auth0.** Los tokens salen del grant `password-realm` contra la base `Username-Password-Authentication`, con una aplicación *Native* aparte (`snippet-searcher-api-tests`, sin secreto, solo con los grants `password` y `password-realm`) y dos usuarios de prueba (`api-owner` y `api-reader`). La aplicación de login de la UI no se toca. Están en el tenant compartido de dev y prod, así que sirven para los dos. Las credenciales están en `.env.deploy` (ignorado por git). Para recrearlo: `auth0 login` (Auth0 CLI) y crear la app, los grants, los usuarios y el *client grant* de tipo usuario sobre la API `https://snippet-searcher/api`.
 - Para Postman, Bruno exporta la colección (*Export → Postman Collection*).
 
 | Carpeta | Qué prueba |
@@ -140,7 +145,7 @@ dev/smoke.sh --sin-fallos    # sin matar al Runner, unos 20 segundos
 
 | Script | Qué prueba |
 |---|---|
-| `dev/api-tests.sh` | La colección de Bruno (ver arriba) |
+| `dev/api-tests.sh [local|dev|prod]` | La colección de Bruno contra el ambiente que se elija (ver arriba) |
 | `dev/ws-test.sh` | Ejecución interactiva por `/api/ws/snippets/{id}/run` (US-10, `contracts/websocket.md`): `output`, `input-request`, `input` y `done ok` del dueño y de un lector, `stop`, un segundo `start` (`4409`), token inválido, ausente o que no llega en 5 s (`4401`), sin acceso o inexistente (`4404`). El cliente es bash puro: `/dev/tcp` y el protocolo a mano (el curl de nixpkgs viene sin `ws://`) |
 | `dev/fault-test.sh` | Redis Streams (etapa 6): cambia las reglas de lint de un usuario con 30 snippets, hace `docker-compose kill printscript-runner` a mitad del reproceso, lo vuelve a levantar y comprueba que reclama los jobs con `XAUTOCLAIM` y que todos llegan a su compliance final. Además, el máximo de entregas: con 3 entregas el job se procesa y con 4 se descarta y el snippet queda `failed`. Para no matar al Runner cuatro veces, un consumidor `ghost` le fija el contador al job con `XCLAIM ... RETRYCOUNT` |
 
@@ -194,17 +199,18 @@ Cada ambiente es una VM de Azure con un Swarm de un nodo: `dev` despliega la ram
 |---|---|---|
 | Secreto del repo | `DEPLOY_PAT` | Token clásico con `repo` y `read:packages`: baja las imágenes de GHCR (y en los otros repos, dispara este workflow) |
 | Variables del repo | `AUTH0_DOMAIN`, `AUTH0_AUDIENCE`, `AUTH0_M2M_CLIENT_ID`, `LETSENCRYPT_EMAIL`, `NEW_RELIC_OTLP_URL`, `NEW_RELIC_ENABLED` (opcional, `true` por defecto) | Comunes a los dos ambientes |
+| Variables del repo | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID` | La app de Entra con la que el workflow prende y apaga las VMs, por OIDC y sin secretos (`scripts/setup-azure-oidc.sh`, una vez) |
 | Environment `dev` / `prod` | variables `DOMAIN`, `SSH_USER`; secretos `SSH_PRIVATE_KEY`, `SSH_KNOWN_HOSTS` | La VM y la clave SSH con la que CI entra |
 
 **Prender y apagar las VMs.** Para no pagar cómputo todo el día, las VMs quedan apagadas (*deallocated*: se paga solo el disco y la IP, y el dominio no cambia) y se prenden para usarlas:
 
 ```sh
-scripts/vm.sh start dev     # o prod, o all; espera el SSH y corre el workflow Deploy
+scripts/vm.sh start dev     # o prod, o all; espera el SSH y corre el workflow Deploy, que la deja prendida
 scripts/vm.sh stop all
 scripts/vm.sh status
 ```
 
-Al prender, Swarm levanta solo el stack que había. Además `start` corre el workflow Deploy, para tomar las imágenes que se publicaron con la VM apagada: con la VM apagada, el workflow no despliega y termina igual en verde, con un aviso. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
+Cada despliegue prende la VM del ambiente si está apagada, despliega y al terminar la apaga, aunque haya fallado. Solo la apaga si fue el despliegue quien la prendió: si ya estaba prendida (por ejemplo con `vm.sh start`), la deja prendida. Tampoco la apaga si hay otro despliegue del mismo ambiente esperando, que la usa y la apaga él. Al prender, Swarm levanta solo el stack que había; recién prendida, la VM tarda unos 6 minutos en tener todos los servicios sanos. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
 
 A mano, desde una máquina con acceso SSH a la VM:
 

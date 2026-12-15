@@ -30,4 +30,17 @@ render http
     done
 ) &
 
+# El access log en JSON (el que lee nginx-logs) rota a los 10 MB: nginx no rota solo y el volumen es chico.
+# Con el archivo movido, `nginx -s reopen` abre uno nuevo; nginx-logs sigue el cambio por el inodo
+(
+    while :; do
+        sleep 60
+        log=/var/log/nginx/json.log
+        if [ -f "$log" ] && [ "$(wc -c < "$log")" -gt 10485760 ]; then
+            mv "$log" "$log.1"
+            nginx -s reopen
+        fi
+    done
+) &
+
 exec nginx -g 'daemon off;'

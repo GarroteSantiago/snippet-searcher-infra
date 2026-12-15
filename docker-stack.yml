@@ -13,6 +13,8 @@ x-service-env: &service-env
   NEW_RELIC_LICENSE_KEY_FILE: /run/secrets/new_relic_license_key
   NEW_RELIC_OTLP_URL: ${NEW_RELIC_OTLP_URL:-https://otlp.nr-data.net/v1/metrics}
   NEW_RELIC_LABELS: environment:${ENVIRONMENT:?falta ENVIRONMENT (dev o prod)}
+  # El nombre del ambiente, para la etiqueta `environment` de las métricas de Micrometer
+  ENVIRONMENT: ${ENVIRONMENT}
   # Heap relativo al límite de memoria del contenedor (x-jvm-limits)
   JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70
 
@@ -71,6 +73,8 @@ services:
     volumes:
       - certs:/etc/letsencrypt:ro
       - acme:/var/www/certbot:ro
+      # El access log en JSON, que lee nginx-logs
+      - nginx_logs:/var/log/nginx
     deploy:
       <<: *manager
       restart_policy:
@@ -96,6 +100,62 @@ services:
       restart_policy:
         condition: any
         delay: 30s
+
+  # Manda el access log de NGINX a New Relic. Arranca con la license key leída del secret (la imagen
+  # debug trae sh; la normal no). NR_LOG_HOST: log-api.eu.newrelic.com si la cuenta es de la región EU.
+  # OBSERVABILITY_REPLICAS=0 lo apaga (y a newrelic-infra) si la VM anda justa de memoria
+  nginx-logs:
+    image: fluent/fluent-bit:latest-debug
+    entrypoint:
+      - /bin/sh
+      - -c
+      - export NR_LICENSE_KEY="$$(cat /run/secrets/new_relic_license_key)"; exec /fluent-bit/bin/fluent-bit -c /fluent-bit/etc/fluent-bit.conf
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT}
+      DOMAIN: ${DOMAIN}
+      NR_LOG_HOST: ${NEW_RELIC_LOG_HOST:-log-api.newrelic.com}
+    secrets: [new_relic_license_key]
+    configs:
+      - source: fluent_bit
+        target: /fluent-bit/etc/fluent-bit.conf
+    volumes:
+      - nginx_logs:/var/log/nginx:ro
+    deploy:
+      <<: *manager
+      replicas: ${OBSERVABILITY_REPLICAS:-1}
+      resources:
+        limits:
+          memory: 64M
+      restart_policy:
+        condition: any
+        delay: 10s
+
+  # Métricas de la VM y de los contenedores (SystemSample, ContainerSample) en New Relic, sin instalar nada
+  # en la VM. En Swarm no hay pid host ni privileged: ve el host por /host y los contenedores por el socket
+  # de Docker, que alcanza para CPU, memoria, disco y contenedores
+  newrelic-infra:
+    image: newrelic/infrastructure:latest
+    entrypoint:
+      - /bin/sh
+      - -c
+      - export NRIA_LICENSE_KEY="$$(cat /run/secrets/new_relic_license_key)"; exec newrelic-infra-service
+    environment:
+      NRIA_DISPLAY_NAME: snippet-searcher-${ENVIRONMENT}
+      NRIA_OVERRIDE_HOST_ROOT: /host
+      NRIA_CUSTOM_ATTRIBUTES: '{"environment":"${ENVIRONMENT}"}'
+    secrets: [new_relic_license_key]
+    volumes:
+      - /:/host:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    deploy:
+      <<: *manager
+      replicas: ${OBSERVABILITY_REPLICAS:-1}
+      resources:
+        limits:
+          memory: 192M
+      restart_policy:
+        condition: any
+        delay: 10s
 
   printscript-ui:
     image: ${REGISTRY:?falta REGISTRY}/printscript-ui:${TAG:?falta TAG}
@@ -124,9 +184,24 @@ services:
       AUTH0_M2M_CLIENT_SECRET_FILE: /run/secrets/auth0_m2m_client_secret
     secrets: [snippet_db_password, auth0_m2m_client_secret, new_relic_license_key]
     healthcheck: *healthcheck
+    # Es la que más memoria usa (llegó a 470 de 480 MB), así que lleva su propio bloque en vez de los anclas
+    # rolling y jvm-limits: más límite (560M) y actualización de a una réplica *sin* la tercera de start-first,
+    # que en una VM de 4 GB no entra. Con stop-first hay una réplica menos un rato, pero el servicio sigue
     deploy:
       replicas: 2
-      <<: [*rolling, *jvm-limits]
+      resources:
+        limits:
+          memory: 560M
+      update_config:
+        parallelism: 1
+        order: stop-first
+        failure_action: rollback
+      rollback_config:
+        parallelism: 1
+        order: stop-first
+      restart_policy:
+        condition: any
+        delay: 5s
 
   permission-service:
     image: ${REGISTRY}/permission-service:${TAG}
@@ -220,6 +295,7 @@ volumes:
   azurite:
   certs:
   acme:
+  nginx_logs:
 
 # Creados en cada VM con scripts/create-secrets.sh, nunca en el repo
 secrets:
@@ -252,3 +328,6 @@ configs:
   postgres_init:
     name: postgres_init_${CONFIG_VERSION}
     file: ./postgres/init-databases.sh
+  fluent_bit:
+    name: fluent_bit_${CONFIG_VERSION}
+    file: ./observability/fluent-bit.conf

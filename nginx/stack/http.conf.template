@@ -1,7 +1,25 @@
+# Access log en JSON, una línea por request, con el id que sigue al request por los servicios
+# (X-Correlation-Id: el del cliente si vino, si no este request_id). Es el que lee el servicio
+# nginx-logs y manda a New Relic: así los 413, 502 y 504 que no llegan a ningún servicio también
+# quedan en un log legible. "time" va en $time_local porque es el formato que espera el parser json de
+# Fluent Bit (con otro, la línea queda con la hora de ingreso). Se define acá porque http.conf se carga antes que https.conf, y los dos
+# server lo usan.
+log_format json escape=json
+    '{"time":"$time_local","request_id":"$request_id","client_correlation_id":"$http_x_correlation_id",'
+    '"remote_addr":"$remote_addr","host":"$host","method":"$request_method","uri":"$uri",'
+    '"status":$status,"bytes_sent":$body_bytes_sent,"request_time":$request_time,'
+    '"upstream_addr":"$upstream_addr","upstream_status":"$upstream_status","user_agent":"$http_user_agent"}';
+
 # Puerto 80 (Swarm): el desafío HTTP-01 de Let's Encrypt y la redirección a HTTPS.
 server {
     listen 80;
     server_name ${DOMAIN};
+
+    # En el server y no en http: pisa el access_log por defecto de la imagen (que sería una segunda
+    # línea por request, en otro formato). Al archivo que lee nginx-logs y a la salida del contenedor
+    # (json.log y no access.log: en la imagen de NGINX access.log es un enlace a /dev/stdout, y el volumen lo hereda)
+    access_log /var/log/nginx/json.log json;
+    access_log /dev/stdout json;
 
     location /.well-known/acme-challenge/ {
         root /var/www/certbot;

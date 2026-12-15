@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prende, apaga o muestra las VMs de Azure. Quedan apagadas (deallocated: sin costo de cómputo,
 # la IP y el dominio no cambian) y se prenden para usarlas. Al prender, Swarm levanta el stack
-# solo y además se corre el workflow Deploy, para tomar lo que se mergeó con la VM apagada.
+# solo y además se corre el workflow Deploy (dejándola prendida), por si quedó algo sin desplegar.
+# Cada despliegue automático (push o publish) prende la VM, despliega y la vuelve a apagar.
 # Azure las apaga igual todas las noches (auto-shutdown), por si queda alguna prendida.
 #
 #   scripts/vm.sh start dev     scripts/vm.sh stop all     scripts/vm.sh status
@@ -29,6 +30,7 @@ case "$action" in
             az vm wait -g "$RESOURCE_GROUP" -n "$(vm "$env")" --custom "instanceView.statuses[?code=='PowerState/running']" --interval 5
             host=$(fqdn "$env")
             until ssh -o ConnectTimeout=5 -o BatchMode=yes "$USER_NAME@$host" true 2>/dev/null; do sleep 3; done
+            # La VM ya está prendida, así que el Deploy la deja prendida al terminar
             gh workflow run deploy.yml -R "$REPO" -f environment="$env"
             echo "$env prendida: https://$host (desplegando lo último: gh run list -R $REPO --workflow deploy.yml)"
         done

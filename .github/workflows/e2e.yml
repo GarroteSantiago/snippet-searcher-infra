@@ -1,0 +1,109 @@
+name: E2E
+
+# La colección de Bruno y los tests de Cypress de la UI contra el sistema completo (compose con el login
+# local), con las imágenes dev. Es la prueba previa al merge a prod: corre en el pull request hacia prod
+# de este repo y, llamado como workflow reutilizable (workflow_call), en los de los servicios y la UI
+# (cada uno tiene su e2e-pr.yml). También a mano (pestaña Actions, o gh workflow run e2e.yml).
+# No corre en cada push: tarda unos 15 minutos.
+on:
+  pull_request:
+    branches: [prod]
+  workflow_dispatch:
+  workflow_call:
+
+concurrency:
+  group: e2e-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      HTTP_PORT: 8088
+    steps:
+      # Lado a lado: dev/ui.sh construye ../printscript-ui. Con repository explícito porque, llamado desde
+      # otro repo, el checkout por defecto sería el de quien llama
+      - uses: actions/checkout@v4
+        with:
+          repository: GarroteSantiago/snippet-searcher-infra
+          ref: dev
+          path: snippet-searcher-infra
+
+      - uses: actions/checkout@v4
+        with:
+          repository: GarroteSantiago/printscript-ui
+          ref: dev
+          path: printscript-ui
+
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Las imágenes de la cátedra (asset-service) están en GHCR y piden login
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.DEPLOY_PAT }}
+
+      # El navegador y los servicios llegan al emisor con el mismo nombre (nginx/local-auth.conf.template)
+      - name: auth.localhost
+        run: echo "127.0.0.1 auth.localhost" | sudo tee -a /etc/hosts
+
+      - name: Configuración del sistema
+        working-directory: snippet-searcher-infra
+        run: |
+          cp .env.example .env
+          sed -i "s|^REGISTRY=.*|REGISTRY=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}|; s|^TAG=.*|TAG=dev|; s|^HTTP_PORT=.*|HTTP_PORT=$HTTP_PORT|" .env
+
+      - name: Construir la UI para el login local
+        working-directory: snippet-searcher-infra
+        run: dev/ui.sh
+
+      - name: Levantar el sistema
+        working-directory: snippet-searcher-infra
+        run: docker compose -f docker-compose.yml -f docker-compose.local-auth.yml up -d
+
+      # Las JVMs tardan varios minutos en arrancar
+      - name: Esperar a que responda
+        run: |
+          for _ in $(seq 120); do
+            curl -fsS "http://localhost:$HTTP_PORT/api/health" >/dev/null 2>&1 && exit 0
+            sleep 10
+          done
+          echo "El sistema no respondió en 20 minutos" >&2
+          exit 1
+
+      # La API pública por NGINX, con el login local: usuarios nuevos en cada corrida (api-tests/README)
+      - name: Bruno
+        working-directory: snippet-searcher-infra
+        run: nix develop --command dev/api-tests.sh local
+
+      - name: Cypress
+        working-directory: printscript-ui
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          nix develop .#e2e --command bash -c "npm ci && xvfb-run -a npm run e2e"
+        env:
+          CYPRESS_BASE_URL: http://localhost:${{ env.HTTP_PORT }}
+          CYPRESS_AUTH_URL: http://auth.localhost:${{ env.HTTP_PORT }}
+
+      - name: Logs del sistema
+        if: failure()
+        working-directory: snippet-searcher-infra
+        run: docker compose -f docker-compose.yml -f docker-compose.local-auth.yml logs --no-color --tail 300
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cypress
+          path: |
+            printscript-ui/cypress/screenshots
+            printscript-ui/cypress/videos
+          if-no-files-found: ignore
+
+      - name: Apagar el sistema
+        if: always()
+        working-directory: snippet-searcher-infra
+        run: docker compose -f docker-compose.yml -f docker-compose.local-auth.yml down -v

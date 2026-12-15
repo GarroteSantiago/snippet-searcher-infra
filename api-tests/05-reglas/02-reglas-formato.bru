@@ -10,6 +10,12 @@ get {
   auth: inherit
 }
 
+script:post-response {
+  // Las reglas con las que arranca el usuario: 06-limpieza las vuelve a dejar así (los usuarios de dev y
+  // prod se reusan entre corridas)
+  if (res.status === 200) bru.setVar("formatRulesOriginal", res.body)
+}
+
 tests {
   test("200 sin espacio antes de los dos puntos", () => {
     expect(res.status).to.equal(200)
