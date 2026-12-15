@@ -42,13 +42,10 @@ Necesita una **user key** (`NRAK-...`, en *API keys*; la license key no sirve) y
 | Política de alertas | `Snippet Searcher - <ambiente>`, una alerta por condición |
 | Condiciones | Error rate alto, latencia p95 alta, servicio sin tráfico ni datos, VM con CPU, memoria o disco altos, VM sin datos, sitio caído y backend caído (desde los monitores) |
 | Aviso por mail | Destino, canal y workflow de `ALERT_EMAIL` para esa política |
-| Monitores Synthetics | `https://<dominio>/` y `https://<dominio>/api/health`, cada 5 minutos |
+| Monitores Synthetics | `https://<dominio>/` y `https://<dominio>/api/health`, cada 15 minutos (`SYNTH_PERIOD`; cada chequeo cuenta para la cuota de Synthetics de la cuenta) |
 | SLO | `snippet-service - requests sin error`, 99 % en 28 días (ver `slo.md` del repo snippet-searcher-docs) |
 | Dashboard | Requests, latencia p95, errores, NGINX por estado, CPU y memoria de la VM, logs |
 
-**No se probó contra una cuenta real.** `dry-run` solo comprueba que los pedidos se arman; la forma de las
-mutaciones de NerdGraph sale de la documentación. Si una falla, el script muestra el error de New Relic tal
-cual y se corrige la consulta. Los nombres que usan las condiciones (`appName`, `tags.environment`,
-`displayName`) hay que confirmarlos en la cuenta con `SELECT keyset() FROM Transaction`.
+**Probado contra una cuenta real (ambiente `dev`).** Se creó todo, una segunda corrida no creó nada (cada objeto se busca por nombre), y se ejecutó el NRQL de las 12 condiciones contra los datos: todas devuelven valores. Lo que se verificó que llega: `Transaction` de los tres servicios con `tags.environment`, `Log` de los servicios (se identifican con `entity.name`) y de NGINX (`service = 'nginx'`), `SystemSample` de la VM (`displayName = snippet-searcher-<ambiente>`), la métrica `snippets.listed` y trazas entre servicios (`parent.app`). Dos correcciones que salieron de probarlo: el workflow de avisos necesita `destinationsEnabled: true`, y el aviso va al mail del usuario de New Relic.
 
 Para probar que las alertas disparan en vivo, ver `../load-tests/README.md`.
