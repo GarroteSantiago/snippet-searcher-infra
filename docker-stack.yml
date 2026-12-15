@@ -13,6 +13,8 @@ x-service-env: &service-env
   NEW_RELIC_LICENSE_KEY_FILE: /run/secrets/new_relic_license_key
   NEW_RELIC_OTLP_URL: ${NEW_RELIC_OTLP_URL:-https://otlp.nr-data.net/v1/metrics}
   NEW_RELIC_LABELS: environment:${ENVIRONMENT:?falta ENVIRONMENT (dev o prod)}
+  # El nombre del ambiente, para la etiqueta `environment` de las métricas de Micrometer
+  ENVIRONMENT: ${ENVIRONMENT}
   # Heap relativo al límite de memoria del contenedor (x-jvm-limits)
   JAVA_TOOL_OPTIONS: -XX:MaxRAMPercentage=70
 

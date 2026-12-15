@@ -91,6 +91,15 @@ condition "Latencia p95 alta ($env)" \
     "SELECT percentile(duration, 95) FROM Transaction WHERE appName = '$app' AND $tag" 2 ABOVE 300 0
 condition "Servicio sin tráfico ni datos ($env)" \
     "SELECT count(*) FROM Transaction WHERE appName = '$app' AND $tag" 1 BELOW 600 600
+# El SLO (99 % sin error, presupuesto de 1 %) gastándose más rápido de lo normal: quemar el presupuesto del mes
+# en 2 días (14,4 veces el ritmo normal, mirando 1 h) o en 5 días (6 veces, mirando 6 h)
+condition "SLO: presupuesto de error, quema rápida ($env)" \
+    "SELECT percentage(count(*), WHERE error IS true) FROM Transaction WHERE appName = '$app' AND $tag" 14.4 ABOVE 3600 0
+condition "SLO: presupuesto de error, quema lenta ($env)" \
+    "SELECT percentage(count(*), WHERE error IS true) FROM Transaction WHERE appName = '$app' AND $tag" 6 ABOVE 21600 0
+# Lo que ningún error técnico muestra: la lista vacía sin filtros es "mis snippets desaparecieron"
+condition "Listas vacías en aumento ($env)" \
+    "SELECT filter(sum(snippets.listed), WHERE empty = 'true' AND filtered = 'false') * 100 / filter(sum(snippets.listed), WHERE filtered = 'false') FROM Metric WHERE service = '$app' AND environment = '$env'" 50 ABOVE 900 0
 # La VM (necesita el servicio newrelic-infra del stack)
 condition "VM - CPU alta ($env)" \
     "SELECT average(cpuPercent) FROM SystemSample WHERE displayName = 'snippet-searcher-$env'" 90 ABOVE 300 0
@@ -168,6 +177,7 @@ widgets=$(jq -s . <(
     widget "NGINX por estado" "SELECT count(*) FROM Log WHERE service = 'nginx' AND environment = '$env' FACET status TIMESERIES" viz.area 7 4
     widget "VM: CPU y memoria" "SELECT average(cpuPercent), average(memoryUsedPercent) FROM SystemSample WHERE displayName = 'snippet-searcher-$env' TIMESERIES" viz.line 1 7
     widget "Logs de los servicios" "SELECT count(*) FROM Log WHERE service IN ($apps) AND $tag FACET service TIMESERIES" viz.area 7 7
+    widget "Listados vacíos y no vacíos" "SELECT sum(snippets.listed) FROM Metric WHERE service = '$app' AND environment = '$env' FACET empty, filtered TIMESERIES" viz.area 1 13
     widget "Quién llama a quién (mapa de servicios)" "SELECT count(*) FROM Span WHERE parent.app IS NOT NULL AND appName IN ($apps) AND parent.app IN ($apps) FACET parent.app AS desde, appName AS hacia" viz.table 1 10
     widget "Tiempo por servicio en un request" "SELECT average(duration) FROM Span WHERE appName IN ($apps) AND span.kind = 'server' FACET appName TIMESERIES" viz.line 7 10
 ))
