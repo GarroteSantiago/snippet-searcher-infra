@@ -22,13 +22,18 @@ if [ -z "$app" ]; then
 fi
 az ad sp show --id "$app" >/dev/null 2>&1 || az ad sp create --id "$app" >/dev/null
 
-# El job de Deploy corre en el environment dev o prod: ese es el subject del token de GitHub
+# El job de Deploy corre en el environment dev o prod: ese es el subject del token de GitHub. En este repo
+# GitHub lo arma con los ids del dueño y del repo (repo:<dueño>@<id>/<repo>@<id>:environment:<env>), no con
+# los nombres solos: con los nombres Azure responde AADSTS700213 (no matching federated identity record)
+owner_id=$(gh api "repos/$REPO" -q .owner.id)
+repo_id=$(gh api "repos/$REPO" -q .id)
+subject_prefix="repo:${REPO%/*}@$owner_id/${REPO#*/}@$repo_id"
 for env in dev prod; do
     if ! az ad app federated-credential show --id "$app" --federated-credential-id "github-$env" >/dev/null 2>&1; then
         az ad app federated-credential create --id "$app" --parameters "{
             \"name\": \"github-$env\",
             \"issuer\": \"https://token.actions.githubusercontent.com\",
-            \"subject\": \"repo:$REPO:environment:$env\",
+            \"subject\": \"$subject_prefix:environment:$env\",
             \"audiences\": [\"api://AzureADTokenExchange\"]
         }" >/dev/null
         echo "credencial federada para $env creada"
