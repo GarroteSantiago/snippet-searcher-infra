@@ -168,6 +168,8 @@ widgets=$(jq -s . <(
     widget "NGINX por estado" "SELECT count(*) FROM Log WHERE service = 'nginx' AND environment = '$env' FACET status TIMESERIES" viz.area 7 4
     widget "VM: CPU y memoria" "SELECT average(cpuPercent), average(memoryUsedPercent) FROM SystemSample WHERE displayName = 'snippet-searcher-$env' TIMESERIES" viz.line 1 7
     widget "Logs de los servicios" "SELECT count(*) FROM Log WHERE service IN ($apps) AND $tag FACET service TIMESERIES" viz.area 7 7
+    widget "Quién llama a quién (mapa de servicios)" "SELECT count(*) FROM Span WHERE parent.app IS NOT NULL AND appName IN ($apps) AND parent.app IN ($apps) FACET parent.app AS desde, appName AS hacia" viz.table 1 10
+    widget "Tiempo por servicio en un request" "SELECT average(duration) FROM Span WHERE appName IN ($apps) AND span.kind = 'server' FACET appName TIMESERIES" viz.line 7 10
 ))
 found=$(gql 'query($q:String!){actor{entitySearch(query:$q){results{entities{guid}}}}}' \
     "$(jq -n --arg q "type = 'DASHBOARD' AND name = '$dash'" '{q:$q}')" | jq -r '.actor.entitySearch.results.entities // [] | .[0].guid // empty')
