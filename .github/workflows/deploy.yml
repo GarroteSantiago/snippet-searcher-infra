@@ -27,8 +27,9 @@ permissions:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    # docker stack deploy espera a que los servicios converjan; una imagen que no baja lo cuelga
-    timeout-minutes: 30
+    # docker stack deploy espera a que los servicios converjan (una imagen que no baja lo cuelga), y después
+    # corren las pruebas del ambiente
+    timeout-minutes: 45
     # Variables y secretos de cada environment de GitHub (dev, prod): DOMAIN, SSH_USER,
     # SSH_PRIVATE_KEY, SSH_KNOWN_HOSTS. Las comunes (Auth0, New Relic, Azure) son del repo.
     environment: ${{ github.event.client_payload.environment || inputs.environment || github.ref_name }}
@@ -107,6 +108,48 @@ jobs:
         run: |
           export REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           ./deploy.sh
+
+      # Lo último antes de apagar la VM: comprobar que el ambiente recién desplegado anda de verdad. Si falla,
+      # el despliegue queda en rojo (y la VM se apaga igual, ver el paso siguiente). Con Auth0 no se puede
+      # correr el Cypress completo (entra por el login local de compose): acá va la colección entera de
+      # Bruno, con los usuarios de prueba del ambiente, y un humo de la UI y del login de Auth0
+      - uses: cachix/install-nix-action@v31
+        with:
+          github_access_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Bruno contra el ambiente
+        env:
+          API_OWNER_USER: ${{ vars.API_OWNER_USER }}
+          API_OWNER_PASSWORD: ${{ secrets.API_OWNER_PASSWORD }}
+          API_READER_USER: ${{ vars.API_READER_USER }}
+          API_READER_PASSWORD: ${{ secrets.API_READER_PASSWORD }}
+          # La colección crea y borra snippets a nombre de los usuarios de prueba, también en prod
+          CONFIRM_PROD: ${{ env.ENVIRONMENT == 'prod' && 'yes' || '' }}
+        run: nix develop --command dev/api-tests.sh "$ENVIRONMENT"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: GarroteSantiago/printscript-ui
+          ref: ${{ env.ENVIRONMENT }}
+          path: printscript-ui
+
+      - name: Cypress (humo de la UI y del login de Auth0)
+        working-directory: printscript-ui
+        env:
+          CYPRESS_DEPLOYED: "true"
+          CYPRESS_BASE_URL: https://${{ vars.DOMAIN }}
+          CYPRESS_AUTH0_DOMAIN: ${{ vars.AUTH0_DOMAIN }}
+        run: |
+          sudo apt-get install -y --no-install-recommends xvfb
+          nix develop .#e2e --command bash -c "npm ci && xvfb-run -a npm run e2e"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cypress-${{ env.ENVIRONMENT }}
+          path: |
+            printscript-ui/cypress/screenshots
+          if-no-files-found: ignore
 
       # También si el despliegue falló, para no pagar una VM prendida. Si ya estaba prendida antes
       # de este despliegue, la deja como estaba. Con otro despliegue del mismo ambiente esperando,

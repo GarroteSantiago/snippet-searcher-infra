@@ -1,15 +1,18 @@
 name: E2E
 
-# Los tests de Cypress de la UI contra el sistema completo (compose con el login local), con las
-# imágenes dev. Corre en el pull request hacia prod, que es el merge que promueve lo probado en dev, y
-# a mano (pestaña Actions, o gh workflow run e2e.yml). No corre en cada push: tarda unos 15 minutos.
+# La colección de Bruno y los tests de Cypress de la UI contra el sistema completo (compose con el login
+# local), con las imágenes dev. Es la prueba previa al merge a prod: corre en el pull request hacia prod
+# de este repo y, llamado como workflow reutilizable (workflow_call), en los de los servicios y la UI
+# (cada uno tiene su e2e-pr.yml). También a mano (pestaña Actions, o gh workflow run e2e.yml).
+# No corre en cada push: tarda unos 15 minutos.
 on:
   pull_request:
     branches: [prod]
   workflow_dispatch:
+  workflow_call:
 
 concurrency:
-  group: e2e-${{ github.ref }}
+  group: e2e-${{ github.repository }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -19,9 +22,12 @@ jobs:
     env:
       HTTP_PORT: 8088
     steps:
-      # Lado a lado: dev/ui.sh construye ../printscript-ui
+      # Lado a lado: dev/ui.sh construye ../printscript-ui. Con repository explícito porque, llamado desde
+      # otro repo, el checkout por defecto sería el de quien llama
       - uses: actions/checkout@v4
         with:
+          repository: GarroteSantiago/snippet-searcher-infra
+          ref: dev
           path: snippet-searcher-infra
 
       - uses: actions/checkout@v4
@@ -68,6 +74,11 @@ jobs:
           done
           echo "El sistema no respondió en 20 minutos" >&2
           exit 1
+
+      # La API pública por NGINX, con el login local: usuarios nuevos en cada corrida (api-tests/README)
+      - name: Bruno
+        working-directory: snippet-searcher-infra
+        run: nix develop --command dev/api-tests.sh local
 
       - name: Cypress
         working-directory: printscript-ui
