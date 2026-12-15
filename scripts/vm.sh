@@ -30,8 +30,8 @@ case "$action" in
             az vm wait -g "$RESOURCE_GROUP" -n "$(vm "$env")" --custom "instanceView.statuses[?code=='PowerState/running']" --interval 5
             host=$(fqdn "$env")
             until ssh -o ConnectTimeout=5 -o BatchMode=yes "$USER_NAME@$host" true 2>/dev/null; do sleep 3; done
-            # keep_on: el Deploy apaga la VM al terminar, salvo esta vez que se prende para usarla
-            gh workflow run deploy.yml -R "$REPO" -f environment="$env" -f keep_on=true
+            # La VM ya está prendida, así que el Deploy la deja prendida al terminar
+            gh workflow run deploy.yml -R "$REPO" -f environment="$env"
             echo "$env prendida: https://$host (desplegando lo último: gh run list -R $REPO --workflow deploy.yml)"
         done
         ;;

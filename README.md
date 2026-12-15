@@ -205,7 +205,7 @@ scripts/vm.sh stop all
 scripts/vm.sh status
 ```
 
-Cada despliegue prende la VM del ambiente si está apagada, despliega y al terminar la apaga, aunque haya fallado. No la apaga si se corrió con `keep_on` (lo que hace `vm.sh start`) o si hay otro despliegue del mismo ambiente esperando, que la usa y la apaga él. Un despliegue automático que llega mientras se usa la VM la apaga al terminar: para seguir usándola, `scripts/vm.sh start` de nuevo. Al prender, Swarm levanta solo el stack que había; recién prendida, la VM tarda unos 6 minutos en tener todos los servicios sanos. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
+Cada despliegue prende la VM del ambiente si está apagada, despliega y al terminar la apaga, aunque haya fallado. Solo la apaga si fue el despliegue quien la prendió: si ya estaba prendida (por ejemplo con `vm.sh start`), la deja prendida. Tampoco la apaga si hay otro despliegue del mismo ambiente esperando, que la usa y la apaga él. Al prender, Swarm levanta solo el stack que había; recién prendida, la VM tarda unos 6 minutos en tener todos los servicios sanos. Azure apaga las dos VMs todas las noches a las 03:00 UTC (*auto-shutdown*), por si queda alguna prendida.
 
 A mano, desde una máquina con acceso SSH a la VM:
 

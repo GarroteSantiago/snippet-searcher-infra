@@ -4,9 +4,9 @@ run-name: Deploy ${{ github.event.client_payload.environment || inputs.environme
 # Despliega el stack de una rama (dev o prod) en su VM. Lo disparan:
 # - un push a dev o prod en este repo (cambios del stack o de NGINX);
 # - el publish de cada servicio, después de subir su imagen (repository_dispatch "deploy");
-# - a mano, desde la pestaña Actions, o scripts/vm.sh start (con keep_on).
+# - a mano, desde la pestaña Actions, o scripts/vm.sh start.
 # Las VMs quedan apagadas para no pagarlas: el despliegue prende la del ambiente y al terminar la
-# apaga, salvo que se pida dejarla prendida (keep_on) o haya otro despliegue esperando.
+# apaga, salvo que ya estuviera prendida (alguien la usa) o haya otro despliegue esperando.
 on:
   push:
     branches: [dev, prod]
@@ -17,10 +17,6 @@ on:
       environment:
         type: choice
         options: [dev, prod]
-      keep_on:
-        description: Dejar la VM prendida al terminar
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -65,7 +61,11 @@ jobs:
         run: |
           state=$(az vm get-instance-view -g "$RESOURCE_GROUP" -n "$VM" --query "instanceView.statuses[?starts_with(code, 'PowerState')].code | [0]" -o tsv)
           echo "$VM: $state"
-          [ "$state" = PowerState/running ] || az vm start -g "$RESOURCE_GROUP" -n "$VM"
+          if [ "$state" = PowerState/running ]; then
+            echo "WAS_ON=true" >> "$GITHUB_ENV"
+          else
+            az vm start -g "$RESOURCE_GROUP" -n "$VM"
+          fi
 
       - name: SSH a la VM
         env:
@@ -106,10 +106,11 @@ jobs:
           export REGISTRY="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           ./deploy.sh
 
-      # También si el despliegue falló, para no pagar una VM prendida. Con otro despliegue del
-      # mismo ambiente esperando, la deja prendida: ese la usa y la apaga al terminar
+      # También si el despliegue falló, para no pagar una VM prendida. Si ya estaba prendida antes
+      # de este despliegue, la deja como estaba. Con otro despliegue del mismo ambiente esperando,
+      # la deja prendida: ese la usa y la apaga al terminar
       - name: Apagar la VM
-        if: always() && inputs.keep_on != true
+        if: always() && env.WAS_ON != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
